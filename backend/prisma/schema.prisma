@@ -1,0 +1,322 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Permission {
+  VIEW_ROOMS
+  EDIT_ROOMS
+  MANAGE_PAYMENTS
+  VIEW_FINANCE
+  MANAGE_USERS
+  MANAGE_ROLES
+}
+
+/// Vai trò động (mặc định: owner, admin, sales). Gắn quyền qua RolePermission.
+model Role {
+  id          String           @id @default(uuid())
+  name        String
+  slug        String           @unique
+  isSystem    Boolean          @default(false)
+  users       User[]
+  permissions RolePermission[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model RolePermission {
+  id         String     @id @default(uuid())
+  roleId     String
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission
+
+  @@unique([roleId, permission])
+}
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  roleId       String
+  role         Role      @relation(fields: [roleId], references: [id])
+  isActive     Boolean   @default(true)
+  createdById  String?
+  createdBy    User?     @relation("UserCreatedUsers", fields: [createdById], references: [id])
+  subordinates User[]    @relation("UserCreatedUsers")
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+enum RoomStatus {
+  AVAILABLE
+  OCCUPIED
+  RESERVED
+  MAINTENANCE
+}
+
+model Property {
+  id               String   @id @default(uuid())
+  name             String
+  address          String
+  /// Phường / xã (lọc trang listings)
+  ward             String?
+  /// Vĩ độ (Google Maps)
+  lat              Float?
+  /// Kinh độ (Google Maps)
+  lng              Float?
+  numberOfFloors   Int
+  /// Giới thiệu tòa (hiển thị nội bộ / landing)
+  description      String?
+  /// Ảnh bìa — nếu null thì UI có thể fallback ảnh phòng đầu tiên
+  coverImageUrl    String?
+  /// Thư viện ảnh tòa (URL tuyệt đối)
+  galleryImageUrls String[] @default([])
+  /// Clip giới thiệu (YouTube / Vimeo / file mp4…)
+  videoUrls        String[] @default([])
+  /// Ngày trong tháng (1–28) để thu tiền phòng; null = chưa cấu hình, không nhắc công tơ
+  rentCollectionDay Int?
+  /// Chỉ số công tơ tổng tòa (điện) — so sánh với tổng chỉ số các phòng
+  mainElectricityReading Decimal? @db.Decimal(14, 4)
+  /// Chỉ số công tơ tổng tòa (nước)
+  mainWaterReading     Decimal? @db.Decimal(14, 4)
+  /// Thời điểm ghi chỉ số tổng tòa gần nhất
+  mainMeterReadingAt   DateTime?
+  /// Ảnh chụp công tơ tổng (data URL hoặc link)
+  mainElectricityPhotoUrl String?
+  mainWaterPhotoUrl       String?
+  rooms            Room[]
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Room {
+  id                 String              @id @default(uuid())
+  propertyId         String
+  property           Property            @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  roomNumber         String
+  floor              Int
+  price              Decimal             @db.Decimal(12, 2)
+  area               Decimal             @db.Decimal(10, 2)
+  status             RoomStatus          @default(AVAILABLE)
+  isPublic           Boolean             @default(false)
+  amenities          String[]            @default([])
+  /// URL video tour phòng (YouTube, mp4, …)
+  videoUrls          String[]            @default([])
+  images             RoomImage[]
+  contracts          Contract[]
+  meterReadings      MeterReading[]
+  billings           Billing[]
+  maintenanceTickets MaintenanceTicket[]
+  debts              Debt[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  @@unique([propertyId, roomNumber])
+}
+
+model RoomImage {
+  id        String @id @default(uuid())
+  roomId    String
+  room      Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  url       String
+  sortOrder Int    @default(0)
+}
+
+model Tenant {
+  id                  String          @id @default(uuid())
+  name                String
+  phone               String
+  email               String?
+  dateOfBirth         DateTime?       @db.Date
+  idNumber            String?
+  vehicles            Json?
+  additionalOccupants Json?
+  contracts           Contract[]
+  history             TenantHistory[]
+  debts               Debt[]
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+}
+
+enum ContractStatus {
+  ACTIVE
+  EXPIRED
+  CLOSED
+}
+
+model Contract {
+  id         String               @id @default(uuid())
+  tenantId   String
+  tenant     Tenant               @relation(fields: [tenantId], references: [id])
+  roomId     String
+  room       Room                 @relation(fields: [roomId], references: [id])
+  startDate  DateTime             @db.Date
+  endDate    DateTime             @db.Date
+  deposit    Decimal              @db.Decimal(12, 2)
+  status     ContractStatus       @default(ACTIVE)
+  billings   Billing[]
+  depositTxs DepositTransaction[]
+  checkout   CheckoutRecord?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+}
+
+model Billing {
+  id            String        @id @default(uuid())
+  contractId    String
+  contract      Contract      @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  roomId        String
+  room          Room          @relation(fields: [roomId], references: [id])
+  year          Int
+  month         Int
+  rent          Decimal       @db.Decimal(12, 2)
+  electricity   Decimal       @db.Decimal(12, 2)
+  water         Decimal       @db.Decimal(12, 2)
+  services      Decimal       @db.Decimal(12, 2)
+  total         Decimal       @db.Decimal(12, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  payments      Payment[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([contractId, year, month])
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+}
+
+model Payment {
+  id        String        @id @default(uuid())
+  billingId String
+  billing   Billing       @relation(fields: [billingId], references: [id], onDelete: Cascade)
+  amount    Decimal       @db.Decimal(12, 2)
+  method    PaymentMethod
+  paidAt    DateTime      @default(now())
+  notes     String?
+}
+
+enum DepositTxType {
+  HOLD
+  DEDUCT
+  REFUND
+}
+
+model DepositTransaction {
+  id         String          @id @default(uuid())
+  contractId String
+  contract   Contract        @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  amount     Decimal         @db.Decimal(12, 2)
+  type       DepositTxType
+  notes      String?
+  createdAt  DateTime        @default(now())
+}
+
+enum MeterType {
+  ELECTRICITY
+  WATER
+}
+
+model MeterReading {
+  id          String    @id @default(uuid())
+  roomId      String
+  room        Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  type        MeterType
+  oldReading  Decimal   @db.Decimal(14, 4)
+  newReading  Decimal   @db.Decimal(14, 4)
+  usage       Decimal   @db.Decimal(14, 4)
+  readingDate DateTime  @default(now())
+  /// Ảnh chụp công tơ (URL hoặc data URL base64)
+  photoUrl    String?
+  createdAt   DateTime  @default(now())
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model MaintenanceTicket {
+  id          String         @id @default(uuid())
+  roomId      String?
+  room        Room?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  title       String
+  description String
+  status      TicketStatus   @default(OPEN)
+  priority    TicketPriority @default(MEDIUM)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+}
+
+enum DebtStatus {
+  OUTSTANDING
+  PARTIAL
+  SETTLED
+}
+
+model Debt {
+  id        String     @id @default(uuid())
+  tenantId  String
+  tenant    Tenant     @relation(fields: [tenantId], references: [id])
+  roomId    String?
+  room      Room?      @relation(fields: [roomId], references: [id])
+  amount    Decimal    @db.Decimal(12, 2)
+  reason    String
+  status    DebtStatus @default(OUTSTANDING)
+  createdAt DateTime   @default(now())
+}
+
+model Reminder {
+  id            String   @id @default(uuid())
+  type          String
+  message       String
+  dueDate       DateTime
+  isSent        Boolean  @default(false)
+  entityRef     String?
+  /// Người / bên cần nhắc (chủ nhà, khách, kỹ thuật…)
+  assigneeName  String?
+  contactPhone  String?
+  contactEmail  String?
+  /// Cách liên hệ: gọi điện, Zalo, email, gặp trực tiếp…
+  contactHow    String?
+  createdAt     DateTime @default(now())
+}
+
+model TenantHistory {
+  id        String   @id @default(uuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  eventType String
+  metadata  Json?
+  createdAt DateTime @default(now())
+}
+
+model CheckoutRecord {
+  id             String   @id @default(uuid())
+  contractId     String   @unique
+  contract       Contract @relation(fields: [contractId], references: [id])
+  checkedOutAt   DateTime @default(now())
+  notes          String?
+  depositRefund  Decimal? @db.Decimal(12, 2)
+  deductions     Decimal? @db.Decimal(12, 2)
+  snapshot       Json?
+}
